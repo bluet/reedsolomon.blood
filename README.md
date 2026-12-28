@@ -6,7 +6,7 @@ Bit-identical to `klauspost/reedsolomon` & Intel ISA-L (`GF(2^8)` primitive poly
 
 ## Features
 
-- **Zero `unsafe`, Zero C, Zero Hand-Written Assembly, Zero Host Capabilities (`caps: []`)**: Safe to add to any Blood project with zero capability grants.
+- **Zero `unsafe`, Zero C, Zero Hand-Written Assembly, Minimal Capabilities (`caps: [.Scheduler]`)**: Pure CPU parallelism via `std.tasks.Tasks` only — zero `.Fs`, `.Net`, `.Env`, `.Process`, or FFI access.
 - **512-bit AVX-512 Split-Nibble SIMD (`std.simd.u8x64.swizzle`)**: Precomputed 64-byte split-nibble tables hoisted into ZMM registers, outer-`d` inner-`pos` L1/L2-tiled fused 1p/2p/4p kernels, pure-XOR fast path for `coeff == 1`, and LLVM automatic `vpternlogq $0x96` 3-input fused XOR lowering.
 - **Vandermonde & Cauchy Matrices**: Bit-identical parity output verified against `github.com/klauspost/reedsolomon v1.15.0` for both matrix families.
 - **Full Arbitrary Reconstruction (`reconstruct_data`)**: Gaussian elimination over GF(2⁸) recovers any `<= P` missing shards.
@@ -20,7 +20,7 @@ Bit-identical to `klauspost/reedsolomon` & Intel ISA-L (`GF(2^8)` primitive poly
 ## Installation
 
 ```sh
-blood pkg add github:bluet/reedsolomon.blood@v0.1.0
+blood pkg add github:bluet/reedsolomon.blood@v0.1.1 --name bluet.reedsolomon --caps Scheduler
 ```
 
 ## Benchmarks (Same Machine, Same 256 MiB Payload)
