@@ -678,6 +678,79 @@ pub fn reconstruct_data(
     }
 }
 
+// Fused 4-input -> 1-output kernel for fast Reconstruct1 (e.g. 16:24 -> 4x fewer dst loads/stores!).
+// Only 4 read streams + 1 write stream = 5 streams (zero L1D aliasing), 2x unrolled = 128B/iter!
+@inline(never)
+@overflow(wrap)
+priv fn tile_4in_1out(
+    c0: u8, t0l: simd<u8, 64>, t0h: simd<u8, 64>, s0: [u8],
+    c1: u8, t1l: simd<u8, 64>, t1h: simd<u8, 64>, s1: [u8],
+    c2: u8, t2l: simd<u8, 64>, t2h: simd<u8, 64>, s2: [u8],
+    c3: u8, t3l: simd<u8, 64>, t3h: simd<u8, 64>, s3: [u8],
+    xor_dst: bool, mut dst: [u8],
+) {
+    let len = s0.len()
+    if s1.len() < len || s2.len() < len || s3.len() < len || dst.len() < len { return }
+    let mask0f = std.simd.u8x64.splat(15u8)
+    let sh4 = std.simd.u8x64.splat(4u8)
+    let pos: u64 = 0u64
+    if !xor_dst {
+        while pos + 128u64 <= len {
+            let a0 = std.simd.u8x64.load(s0, pos); let a1 = std.simd.u8x64.load(s0, pos + 64u64)
+            let acc0 = std.simd.u8x64.swizzle(t0l, a0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (a0 >> sh4) & mask0f)
+            let acc1 = std.simd.u8x64.swizzle(t0l, a1 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (a1 >> sh4) & mask0f)
+            let b0 = std.simd.u8x64.load(s1, pos); let b1 = std.simd.u8x64.load(s1, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t1l, b0 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (b0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t1l, b1 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (b1 >> sh4) & mask0f)
+            let p0 = std.simd.u8x64.load(s2, pos); let p1 = std.simd.u8x64.load(s2, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t2l, p0 & mask0f) ^ std.simd.u8x64.swizzle(t2h, (p0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t2l, p1 & mask0f) ^ std.simd.u8x64.swizzle(t2h, (p1 >> sh4) & mask0f)
+            let q0 = std.simd.u8x64.load(s3, pos); let q1 = std.simd.u8x64.load(s3, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t3l, q0 & mask0f) ^ std.simd.u8x64.swizzle(t3h, (q0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t3l, q1 & mask0f) ^ std.simd.u8x64.swizzle(t3h, (q1 >> sh4) & mask0f)
+            std.simd.u8x64.store(acc0, mut dst, pos)
+            std.simd.u8x64.store(acc1, mut dst, pos + 64u64)
+            pos = pos + 128u64
+        }
+    } else {
+        while pos + 128u64 <= len {
+            let a0 = std.simd.u8x64.load(s0, pos); let a1 = std.simd.u8x64.load(s0, pos + 64u64)
+            let acc0 = std.simd.u8x64.load(dst, pos) ^ std.simd.u8x64.swizzle(t0l, a0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (a0 >> sh4) & mask0f)
+            let acc1 = std.simd.u8x64.load(dst, pos + 64u64) ^ std.simd.u8x64.swizzle(t0l, a1 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (a1 >> sh4) & mask0f)
+            let b0 = std.simd.u8x64.load(s1, pos); let b1 = std.simd.u8x64.load(s1, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t1l, b0 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (b0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t1l, b1 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (b1 >> sh4) & mask0f)
+            let p0 = std.simd.u8x64.load(s2, pos); let p1 = std.simd.u8x64.load(s2, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t2l, p0 & mask0f) ^ std.simd.u8x64.swizzle(t2h, (p0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t2l, p1 & mask0f) ^ std.simd.u8x64.swizzle(t2h, (p1 >> sh4) & mask0f)
+            let q0 = std.simd.u8x64.load(s3, pos); let q1 = std.simd.u8x64.load(s3, pos + 64u64)
+            acc0 = acc0 ^ std.simd.u8x64.swizzle(t3l, q0 & mask0f) ^ std.simd.u8x64.swizzle(t3h, (q0 >> sh4) & mask0f)
+            acc1 = acc1 ^ std.simd.u8x64.swizzle(t3l, q1 & mask0f) ^ std.simd.u8x64.swizzle(t3h, (q1 >> sh4) & mask0f)
+            std.simd.u8x64.store(acc0, mut dst, pos)
+            std.simd.u8x64.store(acc1, mut dst, pos + 64u64)
+            pos = pos + 128u64
+        }
+    }
+    while pos + 64u64 <= len {
+        let a0 = std.simd.u8x64.load(s0, pos)
+        let acc0 = std.simd.u8x64.swizzle(t0l, a0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (a0 >> sh4) & mask0f)
+        if xor_dst { acc0 = acc0 ^ std.simd.u8x64.load(dst, pos) }
+        let b0 = std.simd.u8x64.load(s1, pos)
+        acc0 = acc0 ^ std.simd.u8x64.swizzle(t1l, b0 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (b0 >> sh4) & mask0f)
+        let p0 = std.simd.u8x64.load(s2, pos)
+        acc0 = acc0 ^ std.simd.u8x64.swizzle(t2l, p0 & mask0f) ^ std.simd.u8x64.swizzle(t2h, (p0 >> sh4) & mask0f)
+        let q0 = std.simd.u8x64.load(s3, pos)
+        acc0 = acc0 ^ std.simd.u8x64.swizzle(t3l, q0 & mask0f) ^ std.simd.u8x64.swizzle(t3h, (q0 >> sh4) & mask0f)
+        std.simd.u8x64.store(acc0, mut dst, pos)
+        pos = pos + 64u64
+    }
+    while pos < len {
+        let v = gf_mul(c0, s0[pos]) ^ gf_mul(c1, s1[pos]) ^ gf_mul(c2, s2[pos]) ^ gf_mul(c3, s3[pos])
+        if xor_dst { dst[pos] = dst[pos] ^ v } else { dst[pos] = v }
+        pos = pos + 1u64
+    }
+}
+
 // Multi-core parallel reconstruction of missing data shards (uses PoolTasks + 16 KiB L1/L2 tiling).
 // Layout of out_missing_striped: num_stripes * num_missing * stripe_len (same striped layout as encode_striped_parallel).
 pub fn reconstruct_missing_parallel(
@@ -777,6 +850,17 @@ pub fn reconstruct_missing_parallel(
                 let o0 = m * stripe_len + sub_off
                 let t0 = m * d_cnt
                 let k: u64 = 0u64
+                while k + 4u64 <= d_cnt {
+                    let s0 = all_shards[(rows_v[k] * shard_len + off + sub_off)..(rows_v[k] * shard_len + off + sub_off + slen)]
+                    let s1 = all_shards[(rows_v[k + 1u64] * shard_len + off + sub_off)..(rows_v[k + 1u64] * shard_len + off + sub_off + slen)]
+                    let s2 = all_shards[(rows_v[k + 2u64] * shard_len + off + sub_off)..(rows_v[k + 2u64] * shard_len + off + sub_off + slen)]
+                    let s3 = all_shards[(rows_v[k + 3u64] * shard_len + off + sub_off)..(rows_v[k + 3u64] * shard_len + off + sub_off + slen)]
+                    let a0 = tabs_v[t0 + k]; let a1 = tabs_v[t0 + k + 1u64]; let a2 = tabs_v[t0 + k + 2u64]; let a3 = tabs_v[t0 + k + 3u64]
+                    tile_4in_1out(a0.coeff, a0.lo, a0.hi, s0, a1.coeff, a1.lo, a1.hi, s1,
+                        a2.coeff, a2.lo, a2.hi, s2, a3.coeff, a3.lo, a3.hi, s3,
+                        k > 0u64, mut out_stripe[o0..(o0 + slen)])
+                    k = k + 4u64
+                }
                 while k < d_cnt {
                     let src = all_shards[(rows_v[k] * shard_len + off + sub_off)..(rows_v[k] * shard_len + off + sub_off + slen)]
                     let a0 = tabs_v[t0 + k]

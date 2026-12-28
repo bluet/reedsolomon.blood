@@ -29,16 +29,16 @@ blood pkg add github:bluet/reedsolomon.blood@v0.2.0 --name bluet.reedsolomon --c
 **Blood**: `v0.0.25` (stable) & `v0.0.26-dev (#78b55f41)`, `BLOOD_CPU=native --release --opt 3 --lto thin`.  
 **Go**: `go1.27.5`, `github.com/klauspost/reedsolomon v1.15.0` (hand-written AVX-512 assembly).
 
-| Benchmark (256 MiB, 16 threads) | Go `klauspost/reedsolomon v1.15.0` | **Blood `bluet.reedsolomon v0.2.0` (0 `unsafe`)** | Delta |
+| Benchmark (256 MiB, 16 threads) | Go `klauspost/reedsolomon v1.15.0` | **Blood `bluet.reedsolomon v0.2.1` (0 `unsafe`)** | Delta |
 |---|---:|---:|---|
-| **Encode 2:3** (Vandermonde) | 25.79 GB/s | **31.49 – 32.49 GB/s** | **+26.0% faster** |
-| **Encode 4:6** (Vandermonde) | 26.17 GB/s | **28.93 – 30.59 GB/s** | **+16.9% faster** |
-| **Encode 8:12** (Vandermonde) | 19.33 GB/s | **25.50 – 27.32 GB/s** | **+41.3% faster** |
-| **Encode 16:24** (Vandermonde) | 14.21 GB/s | **18.98 – 21.31 GB/s** | **+50.0% faster** |
-| **Reconstruct1 2:3** (1 missing shard) | 14.73 GB/s | **22.95 GB/s** | **+55.8% faster** |
-| **Reconstruct1 4:6** (1 missing shard) | 20.16 GB/s | **27.18 GB/s** | **+34.8% faster** |
-| **Reconstruct1 8:12** (1 missing shard) | 28.22 GB/s | **29.80 GB/s** | **+5.6% faster** |
-| **Reconstruct1 16:24** (1 missing shard) | 34.05 GB/s | 26.55 GB/s | -22% |
+| **Encode 2:3** (Vandermonde) | 25.79 GB/s | **31.38 – 32.74 GB/s** | **+27.0% faster** |
+| **Encode 4:6** (Vandermonde) | 26.17 GB/s | **30.80 – 31.15 GB/s** | **+19.0% faster** |
+| **Encode 8:12** (Vandermonde) | 19.33 GB/s | **28.67 – 29.96 GB/s** | **+55.0% faster** |
+| **Encode 16:24** (Vandermonde) | 14.21 GB/s | **21.28 – 23.13 GB/s** | **+62.8% faster** |
+| **Reconstruct1 2:3** (1 missing shard) | 14.73 GB/s | **23.47 GB/s** | **+59.3% faster** |
+| **Reconstruct1 4:6** (1 missing shard) | 20.16 GB/s | **27.40 GB/s** | **+35.9% faster** |
+| **Reconstruct1 8:12** (1 missing shard) | 28.22 GB/s | **30.94 GB/s** | **+9.6% faster** |
+| **Reconstruct1 16:24** (1 missing shard) | 34.05 GB/s | **31.13 GB/s** | -8.6% (up from 26.55 GB/s via `tile_4in_1out`) |
 
 ## License
 

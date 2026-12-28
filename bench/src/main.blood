@@ -17,7 +17,7 @@ priv fn run_bench(name: str, d: u64, p: u64, total_bytes: u64) needs { std.tasks
     let dt1 = (std.sys.Clock.now() - t0).to_f64() / 1000000000.0 / 3.0
     let g1 = (d * shard_len).to_f64() / dt1 / 1073741824.0
 
-    let stripe_len: u64 = 524288u64
+    let stripe_len: u64 = 262144u64
     let num_stripes = (shard_len + stripe_len - 1u64) / stripe_len
     let parity_par = Vec.filled<u8>(num_stripes * p * stripe_len, 0u8)
     bluet.reedsolomon.encode_striped_parallel(enc, data, mut parity_par, shard_len, stripe_len)
