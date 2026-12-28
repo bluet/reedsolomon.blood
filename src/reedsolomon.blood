@@ -1,0 +1,640 @@
+namespace bluet.reedsolomon
+
+// GF(2^8) Reed-Solomon Erasure Coding in 100% safe Blood (zero unsafe, zero C, zero FFI).
+// Primitive polynomial: 0x11d (x^8 + x^4 + x^3 + x^2 + 1), bit-identical to klauspost/reedsolomon & Intel ISA-L.
+
+pub enum MatrixKind {
+    Vandermonde,
+    Cauchy,
+}
+
+@derive(Copy, Eq)
+pub struct InvalidConfig {
+    pub code: u64,
+}
+
+priv struct GfTables {
+    exp: [u8; 512],
+    log: [u8; 256],
+}
+
+priv fn build_gf_tables() -> GfTables {
+    let exp: [u8; 512] = [0u8; 512]
+    let log: [u8; 256] = [0u8; 256]
+    let x: u64 = 1u64
+    let i: u64 = 0u64
+    while i < 255u64 {
+        exp[i] = x.to_u8()
+        exp[i + 255u64] = x.to_u8()
+        log[x] = i.to_u8()
+        x = x << 1u64
+        if (x & 256u64) != 0u64 {
+            x = x ^ 285u64 // 0x11d
+        }
+        i = i + 1u64
+    }
+    exp[510] = exp[0]
+    exp[511] = exp[1]
+    GfTables { exp: exp, log: log }
+}
+
+priv const GF: GfTables = build_gf_tables()
+
+@inline(always)
+pub fn gf_mul(a: u8, b: u8) -> u8 {
+    if a == 0u8 || b == 0u8 { return 0u8 }
+    GF.exp[GF.log[a.to_u64()].to_u64() + GF.log[b.to_u64()].to_u64()]
+}
+
+@inline(always)
+pub fn gf_inv(a: u8) -> u8 requires a != 0u8 {
+    GF.exp[255u64 - GF.log[a.to_u64()].to_u64()]
+}
+
+@inline(always)
+priv fn gf_pow(a: u8, n: u64) -> u8 {
+    if n == 0u64 { return 1u8 }
+    if a == 0u8 { return 0u8 }
+    GF.exp[(GF.log[a.to_u64()].to_u64() * n) % 255u64]
+}
+
+@derive(Copy)
+pub struct MulTab64 {
+    pub coeff: u8,
+    pub lo: simd<u8, 64>,
+    pub hi: simd<u8, 64>,
+}
+
+priv fn make_mul_tab64(c: u8) -> MulTab64 {
+    let lo_arr: [u8; 64] = [0u8; 64]
+    let hi_arr: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        let lv = gf_mul(c, i.to_u8())
+        let hv = gf_mul(c, (i << 4u64).to_u8())
+        lo_arr[i] = lv; lo_arr[i + 16u64] = lv; lo_arr[i + 32u64] = lv; lo_arr[i + 48u64] = lv
+        hi_arr[i] = hv; hi_arr[i + 16u64] = hv; hi_arr[i + 32u64] = hv; hi_arr[i + 48u64] = hv
+        i = i + 1u64
+    }
+    MulTab64 {
+        coeff: c,
+        lo: std.simd.u8x64.from_array(lo_arr),
+        hi: std.simd.u8x64.from_array(hi_arr),
+    }
+}
+
+@inline(always)
+priv fn gf_acc(acc: simd<u8, 64>, lo: simd<u8, 64>, hi: simd<u8, 64>, v: simd<u8, 64>, tab: MulTab64) -> simd<u8, 64> {
+    if tab.coeff == 0u8 {
+        acc
+    } else if tab.coeff == 1u8 {
+        acc ^ v
+    } else {
+        acc ^ std.simd.u8x64.swizzle(tab.lo, lo) ^ std.simd.u8x64.swizzle(tab.hi, hi)
+    }
+}
+
+// Matrix over GF(2^8), row-major
+pub struct Matrix {
+    pub rows: u64,
+    pub cols: u64,
+    pub data: Vec<u8>,
+}
+
+priv fn mat_new(rows: u64, cols: u64) -> Matrix {
+    Matrix { rows: rows, cols: cols, data: Vec.filled<u8>(rows * cols, 0u8) }
+}
+
+@inline(always)
+priv fn mat_get(m: Matrix, r: u64, c: u64) -> u8 { m.data[r * m.cols + c] }
+
+@inline(always)
+priv fn mat_set(mut m: Matrix, r: u64, c: u64, v: u8) { m.data[r * m.cols + c] = v }
+
+priv fn mat_mul(a: Matrix, b: Matrix) -> Matrix {
+    let out = mat_new(a.rows, b.cols)
+    let r: u64 = 0u64
+    while r < a.rows {
+        let c: u64 = 0u64
+        while c < b.cols {
+            let acc: u8 = 0u8
+            let k: u64 = 0u64
+            while k < a.cols {
+                acc = acc ^ gf_mul(mat_get(a, r, k), mat_get(b, k, c))
+                k = k + 1u64
+            }
+            mat_set(mut out, r, c, acc)
+            c = c + 1u64
+        }
+        r = r + 1u64
+    }
+    out
+}
+
+priv fn mat_invert(m: Matrix) -> Matrix fails { InvalidConfig } {
+    let n = m.rows
+    if n != m.cols { fail InvalidConfig { code: 1u64 } }
+    let aug = mat_new(n, n * 2u64)
+    let r: u64 = 0u64
+    while r < n {
+        let c: u64 = 0u64
+        while c < n { mat_set(mut aug, r, c, mat_get(m, r, c)); c = c + 1u64 }
+        mat_set(mut aug, r, n + r, 1u8)
+        r = r + 1u64
+    }
+    let col: u64 = 0u64
+    while col < n {
+        let piv_r = col
+        while piv_r < n && mat_get(aug, piv_r, col) == 0u8 { piv_r = piv_r + 1u64 }
+        if piv_r == n { fail InvalidConfig { code: 2u64 } }
+        if piv_r != col {
+            let k: u64 = 0u64
+            while k < n * 2u64 {
+                let tmp = mat_get(aug, col, k)
+                mat_set(mut aug, col, k, mat_get(aug, piv_r, k))
+                mat_set(mut aug, piv_r, k, tmp)
+                k = k + 1u64
+            }
+        }
+        let piv = mat_get(aug, col, col)
+        if piv != 1u8 {
+            let inv_p = gf_inv(piv)
+            let k: u64 = 0u64
+            while k < n * 2u64 { mat_set(mut aug, col, k, gf_mul(mat_get(aug, col, k), inv_p)); k = k + 1u64 }
+        }
+        let rr: u64 = 0u64
+        while rr < n {
+            if rr != col {
+                let f = mat_get(aug, rr, col)
+                if f != 0u8 {
+                    let k: u64 = 0u64
+                    while k < n * 2u64 {
+                        mat_set(mut aug, rr, k, mat_get(aug, rr, k) ^ gf_mul(f, mat_get(aug, col, k)))
+                        k = k + 1u64
+                    }
+                }
+            }
+            rr = rr + 1u64
+        }
+        col = col + 1u64
+    }
+    let inv = mat_new(n, n)
+    r = 0u64
+    while r < n {
+        let c: u64 = 0u64
+        while c < n { mat_set(mut inv, r, c, mat_get(aug, r, n + c)); c = c + 1u64 }
+        r = r + 1u64
+    }
+    inv
+}
+
+priv fn build_vandermonde(d: u64, total: u64) -> Matrix fails { InvalidConfig } {
+    let v = mat_new(total, d)
+    let r: u64 = 0u64
+    while r < total {
+        let c: u64 = 0u64
+        while c < d { mat_set(mut v, r, c, gf_pow(r.to_u8(), c)); c = c + 1u64 }
+        r = r + 1u64
+    }
+    let top = mat_new(d, d)
+    r = 0u64
+    while r < d {
+        let c: u64 = 0u64
+        while c < d { mat_set(mut top, r, c, mat_get(v, r, c)); c = c + 1u64 }
+        r = r + 1u64
+    }
+    mat_mul(v, mat_invert(top)?)
+}
+
+priv fn build_cauchy(d: u64, total: u64) -> Matrix {
+    let m = mat_new(total, d)
+    let r: u64 = 0u64
+    while r < d { mat_set(mut m, r, r, 1u8); r = r + 1u64 }
+    while r < total {
+        let c: u64 = 0u64
+        while c < d { mat_set(mut m, r, c, gf_inv((r ^ c).to_u8())); c = c + 1u64 }
+        r = r + 1u64
+    }
+    m
+}
+
+pub struct Encoder {
+    pub data_shards: u64,
+    pub parity_shards: u64,
+    pub total_shards: u64,
+    pub matrix: Matrix,
+    // Precomputed parity MulTab64 tables in layout [p * data_shards + d]
+    pub parity_tabs: Vec<MulTab64>,
+    pub row0_all_ones: bool,
+}
+
+pub fn encoder_new(data_shards: u64, parity_shards: u64, kind: MatrixKind) -> Encoder fails { InvalidConfig } {
+    let total = data_shards + parity_shards
+    if data_shards == 0u64 || parity_shards == 0u64 || total > 256u64 {
+        fail InvalidConfig { code: 3u64 }
+    }
+    let mat = match kind {
+        .Vandermonde => build_vandermonde(data_shards, total)?,
+        .Cauchy => build_cauchy(data_shards, total),
+    }
+    let tabs = Vec.with_capacity<MulTab64>(parity_shards * data_shards)
+    let row0_ones = true
+    let p: u64 = 0u64
+    while p < parity_shards {
+        let d: u64 = 0u64
+        while d < data_shards {
+            let c = mat_get(mat, data_shards + p, d)
+            if p == 0u64 && c != 1u8 { row0_ones = false }
+            tabs.push(make_mul_tab64(c))
+            d = d + 1u64
+        }
+        p = p + 1u64
+    }
+    Encoder {
+        data_shards: data_shards,
+        parity_shards: parity_shards,
+        total_shards: total,
+        matrix: mat,
+        parity_tabs: tabs,
+        row0_all_ones: row0_ones,
+    }
+}
+
+// =========================================================================
+// V3: OUTER-d, INNER-pos L1/L2-TILED FUSED AVX-512 KERNELS (1p, 2p, 4p)
+// - MulTab64 ZMM registers are loaded ONCE per 16 KiB tile (0 table loads/64B!)
+// - Only 1 sequential read stream + 1..4 sequential parity streams (0 L1D aliasing!)
+// - Pure XOR fast path when coeff == 1 (Vandermonde parity row 0)
+// =========================================================================
+
+@inline(never)
+@overflow(wrap)
+priv fn tile_1p_add(
+    coeff0: u8, t0l: simd<u8, 64>, t0h: simd<u8, 64>, xor0: bool,
+    src: [u8], mut dst0: [u8],
+) {
+    let len = src.len()
+    if dst0.len() < len { return }
+    let pos: u64 = 0u64
+    if coeff0 == 1u8 {
+        if !xor0 {
+            while pos + 128u64 <= len {
+                std.simd.u8x64.store(std.simd.u8x64.load(src, pos), mut dst0, pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(src, pos + 64u64), mut dst0, pos + 64u64)
+                pos = pos + 128u64
+            }
+            while pos + 64u64 <= len {
+                std.simd.u8x64.store(std.simd.u8x64.load(src, pos), mut dst0, pos)
+                pos = pos + 64u64
+            }
+            while pos < len { dst0[pos] = src[pos]; pos = pos + 1u64 }
+        } else {
+            while pos + 128u64 <= len {
+                let d0 = std.simd.u8x64.load(dst0, pos) ^ std.simd.u8x64.load(src, pos)
+                let d1 = std.simd.u8x64.load(dst0, pos + 64u64) ^ std.simd.u8x64.load(src, pos + 64u64)
+                std.simd.u8x64.store(d0, mut dst0, pos)
+                std.simd.u8x64.store(d1, mut dst0, pos + 64u64)
+                pos = pos + 128u64
+            }
+            while pos + 64u64 <= len {
+                std.simd.u8x64.store(std.simd.u8x64.load(dst0, pos) ^ std.simd.u8x64.load(src, pos), mut dst0, pos)
+                pos = pos + 64u64
+            }
+            while pos < len { dst0[pos] = dst0[pos] ^ src[pos]; pos = pos + 1u64 }
+        }
+        return
+    }
+    let mask0f = std.simd.u8x64.splat(15u8)
+    let sh4 = std.simd.u8x64.splat(4u8)
+    if !xor0 {
+        while pos + 128u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            let v1 = std.simd.u8x64.load(src, pos + 64u64)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v0 >> sh4) & mask0f), mut dst0, pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, v1 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v1 >> sh4) & mask0f), mut dst0, pos + 64u64)
+            pos = pos + 128u64
+        }
+        while pos + 64u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v0 >> sh4) & mask0f), mut dst0, pos)
+            pos = pos + 64u64
+        }
+        while pos < len { dst0[pos] = gf_mul(coeff0, src[pos]); pos = pos + 1u64 }
+    } else {
+        while pos + 128u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            let v1 = std.simd.u8x64.load(src, pos + 64u64)
+            let d0 = std.simd.u8x64.load(dst0, pos) ^ std.simd.u8x64.swizzle(t0l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v0 >> sh4) & mask0f)
+            let d1 = std.simd.u8x64.load(dst0, pos + 64u64) ^ std.simd.u8x64.swizzle(t0l, v1 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v1 >> sh4) & mask0f)
+            std.simd.u8x64.store(d0, mut dst0, pos)
+            std.simd.u8x64.store(d1, mut dst0, pos + 64u64)
+            pos = pos + 128u64
+        }
+        while pos + 64u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            let d0 = std.simd.u8x64.load(dst0, pos) ^ std.simd.u8x64.swizzle(t0l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t0h, (v0 >> sh4) & mask0f)
+            std.simd.u8x64.store(d0, mut dst0, pos)
+            pos = pos + 64u64
+        }
+        while pos < len { dst0[pos] = dst0[pos] ^ gf_mul(coeff0, src[pos]); pos = pos + 1u64 }
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn tile_2p_add(
+    c0: u8, t0l: simd<u8, 64>, t0h: simd<u8, 64>,
+    c1: u8, t1l: simd<u8, 64>, t1h: simd<u8, 64>,
+    xor_m: bool, src: [u8],
+    mut out_buf: [u8], o0: u64, o1: u64,
+) {
+    let len = src.len()
+    if len == 0u64 || o0 > out_buf.len() || len > out_buf.len() - o0 || o1 > out_buf.len() || len > out_buf.len() - o1 { return }
+    let mask0f = std.simd.u8x64.splat(15u8)
+    let sh4 = std.simd.u8x64.splat(4u8)
+    let pos: u64 = 0u64
+    if c0 == 1u8 {
+        if !xor_m {
+            while pos + 64u64 <= len {
+                let v = std.simd.u8x64.load(src, pos)
+                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+                std.simd.u8x64.store(v, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                pos = pos + 64u64
+            }
+        } else {
+            while pos + 64u64 <= len {
+                let v = std.simd.u8x64.load(src, pos)
+                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ v, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                pos = pos + 64u64
+            }
+        }
+    } else if !xor_m {
+        while pos + 64u64 <= len {
+            let v = std.simd.u8x64.load(src, pos)
+            let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, lo) ^ std.simd.u8x64.swizzle(t0h, hi), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+            pos = pos + 64u64
+        }
+    } else {
+        while pos + 64u64 <= len {
+            let v = std.simd.u8x64.load(src, pos)
+            let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ std.simd.u8x64.swizzle(t0l, lo) ^ std.simd.u8x64.swizzle(t0h, hi), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+            pos = pos + 64u64
+        }
+    }
+    while pos < len {
+        let x = src[pos]
+        if !xor_m {
+            out_buf[o0 + pos] = gf_mul(c0, x); out_buf[o1 + pos] = gf_mul(c1, x)
+        } else {
+            out_buf[o0 + pos] = out_buf[o0 + pos] ^ gf_mul(c0, x); out_buf[o1 + pos] = out_buf[o1 + pos] ^ gf_mul(c1, x)
+        }
+        pos = pos + 1u64
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn tile_4p_add(
+    c0: u8, t0l: simd<u8, 64>, t0h: simd<u8, 64>,
+    c1: u8, t1l: simd<u8, 64>, t1h: simd<u8, 64>,
+    c2: u8, t2l: simd<u8, 64>, t2h: simd<u8, 64>,
+    c3: u8, t3l: simd<u8, 64>, t3h: simd<u8, 64>,
+    xor_m: bool, src: [u8],
+    mut out_buf: [u8], o0: u64, o1: u64, o2: u64, o3: u64,
+) {
+    let len = src.len()
+    let bl = out_buf.len()
+    if len == 0u64 || o0 > bl || len > bl - o0 || o1 > bl || len > bl - o1 || o2 > bl || len > bl - o2 || o3 > bl || len > bl - o3 { return }
+    let mask0f = std.simd.u8x64.splat(15u8)
+    let sh4 = std.simd.u8x64.splat(4u8)
+    let pos: u64 = 0u64
+    if c0 == 1u8 {
+        if !xor_m {
+            while pos + 64u64 <= len {
+                let v = std.simd.u8x64.load(src, pos)
+                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+                std.simd.u8x64.store(v, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t2l, lo) ^ std.simd.u8x64.swizzle(t2h, hi), mut out_buf, o2 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t3l, lo) ^ std.simd.u8x64.swizzle(t3h, hi), mut out_buf, o3 + pos)
+                pos = pos + 64u64
+            }
+        } else {
+            while pos + 64u64 <= len {
+                let v = std.simd.u8x64.load(src, pos)
+                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ v, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o2 + pos) ^ std.simd.u8x64.swizzle(t2l, lo) ^ std.simd.u8x64.swizzle(t2h, hi), mut out_buf, o2 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o3 + pos) ^ std.simd.u8x64.swizzle(t3l, lo) ^ std.simd.u8x64.swizzle(t3h, hi), mut out_buf, o3 + pos)
+                pos = pos + 64u64
+            }
+        }
+    } else if !xor_m {
+        while pos + 64u64 <= len {
+            let v = std.simd.u8x64.load(src, pos)
+            let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, lo) ^ std.simd.u8x64.swizzle(t0h, hi), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t2l, lo) ^ std.simd.u8x64.swizzle(t2h, hi), mut out_buf, o2 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t3l, lo) ^ std.simd.u8x64.swizzle(t3h, hi), mut out_buf, o3 + pos)
+            pos = pos + 64u64
+        }
+    } else {
+        while pos + 64u64 <= len {
+            let v = std.simd.u8x64.load(src, pos)
+            let lo = v & mask0f; let hi = (v >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ std.simd.u8x64.swizzle(t0l, lo) ^ std.simd.u8x64.swizzle(t0h, hi), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o2 + pos) ^ std.simd.u8x64.swizzle(t2l, lo) ^ std.simd.u8x64.swizzle(t2h, hi), mut out_buf, o2 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o3 + pos) ^ std.simd.u8x64.swizzle(t3l, lo) ^ std.simd.u8x64.swizzle(t3h, hi), mut out_buf, o3 + pos)
+            pos = pos + 64u64
+        }
+    }
+    while pos < len {
+        let x = src[pos]
+        if !xor_m {
+            out_buf[o0 + pos] = gf_mul(c0, x); out_buf[o1 + pos] = gf_mul(c1, x)
+            out_buf[o2 + pos] = gf_mul(c2, x); out_buf[o3 + pos] = gf_mul(c3, x)
+        } else {
+            out_buf[o0 + pos] = out_buf[o0 + pos] ^ gf_mul(c0, x); out_buf[o1 + pos] = out_buf[o1 + pos] ^ gf_mul(c1, x)
+            out_buf[o2 + pos] = out_buf[o2 + pos] ^ gf_mul(c2, x); out_buf[o3 + pos] = out_buf[o3 + pos] ^ gf_mul(c3, x)
+        }
+        pos = pos + 1u64
+    }
+}
+
+priv fn dispatch_tile(
+    enc: Encoder,
+    data_buf: [u8], shard_len: u64, data_off: u64,
+    mut out_buf: [u8], out_stride: u64, out_off: u64, len: u64,
+) {
+    let tabs = enc.parity_tabs.view_of()
+    let d_cnt = enc.data_shards
+    let p_cnt = enc.parity_shards
+    let p: u64 = 0u64
+    while p + 4u64 <= p_cnt {
+        let o0 = p * out_stride + out_off
+        let o1 = (p + 1u64) * out_stride + out_off
+        let o2 = (p + 2u64) * out_stride + out_off
+        let o3 = (p + 3u64) * out_stride + out_off
+        let t0 = p * d_cnt; let t1 = (p + 1u64) * d_cnt; let t2 = (p + 2u64) * d_cnt; let t3 = (p + 3u64) * d_cnt
+        let d: u64 = 0u64
+        while d < d_cnt {
+            let src = data_buf[(d * shard_len + data_off)..(d * shard_len + data_off + len)]
+            let a0 = tabs[t0 + d]; let a1 = tabs[t1 + d]; let a2 = tabs[t2 + d]; let a3 = tabs[t3 + d]
+            tile_4p_add(a0.coeff, a0.lo, a0.hi, a1.coeff, a1.lo, a1.hi, a2.coeff, a2.lo, a2.hi, a3.coeff, a3.lo, a3.hi,
+                d > 0u64, src, mut out_buf, o0, o1, o2, o3)
+            d = d + 1u64
+        }
+        p = p + 4u64
+    }
+    while p + 2u64 <= p_cnt {
+        let o0 = p * out_stride + out_off
+        let o1 = (p + 1u64) * out_stride + out_off
+        let t0 = p * d_cnt; let t1 = (p + 1u64) * d_cnt
+        let d: u64 = 0u64
+        while d < d_cnt {
+            let src = data_buf[(d * shard_len + data_off)..(d * shard_len + data_off + len)]
+            let a0 = tabs[t0 + d]; let a1 = tabs[t1 + d]
+            tile_2p_add(a0.coeff, a0.lo, a0.hi, a1.coeff, a1.lo, a1.hi, d > 0u64, src, mut out_buf, o0, o1)
+            d = d + 1u64
+        }
+        p = p + 2u64
+    }
+    while p < p_cnt {
+        let o0 = p * out_stride + out_off
+        let t0 = p * d_cnt
+        let d: u64 = 0u64
+        while d < d_cnt {
+            let src = data_buf[(d * shard_len + data_off)..(d * shard_len + data_off + len)]
+            let a0 = tabs[t0 + d]
+            tile_1p_add(a0.coeff, a0.lo, a0.hi, d > 0u64, src, mut out_buf[o0..(o0 + len)])
+            d = d + 1u64
+        }
+        p = p + 1u64
+    }
+}
+
+// Single-core cache-blocked encode (TILE = 16 KiB keeps all D+P streams hot in L1/L2 cache!)
+pub fn encode(enc: Encoder, data_buf: [u8], mut parity_buf: [u8], shard_len: u64) {
+    let tile: u64 = 16384u64
+    let off: u64 = 0u64
+    while off < shard_len {
+        let rem = shard_len - off
+        let len = if rem > tile { tile } else { rem }
+        dispatch_tile(enc, data_buf, shard_len, off, mut parity_buf, shard_len, off, len)
+        off = off + len
+    }
+}
+
+// Multi-core parallel encode across all CPU cores (PoolTasks)!
+pub fn encode_striped_parallel(
+    enc: Encoder,
+    data_buf: [u8],
+    mut parity_striped: [u8],
+    shard_len: u64,
+    stripe_len: u64,
+) needs { std.tasks.Tasks } {
+    let p_chunk = enc.parity_shards * stripe_len
+    std.tasks.par_for_chunks_mut(mut parity_striped, p_chunk) { idx, mut out_stripe =>
+        let off = idx * stripe_len
+        if off >= shard_len { return }
+        let rem = shard_len - off
+        let len = if rem > stripe_len { stripe_len } else { rem }
+        let tile: u64 = 16384u64
+        let sub: u64 = 0u64
+        while sub < len {
+            let srem = len - sub
+            let slen = if srem > tile { tile } else { srem }
+            dispatch_tile(enc, data_buf, shard_len, off + sub, mut out_stripe, stripe_len, sub, slen)
+            sub = sub + slen
+        }
+    }
+}
+
+// Reconstruct missing data shards using any D surviving shards (present[i] == true).
+pub fn reconstruct_data(
+    enc: Encoder,
+    all_shards: [u8],
+    present: [bool],
+    shard_len: u64,
+    mut out_data: [u8],
+) fails { InvalidConfig } {
+    let d_cnt = enc.data_shards
+    let total = enc.total_shards
+    let sub_rows = Vec.with_capacity<u64>(d_cnt)
+    let r: u64 = 0u64
+    while r < total && sub_rows.len() < d_cnt {
+        if present[r] { sub_rows.push(r) }
+        r = r + 1u64
+    }
+    if sub_rows.len() < d_cnt { fail InvalidConfig { code: 4u64 } }
+
+    let sub = mat_new(d_cnt, d_cnt)
+    let i: u64 = 0u64
+    while i < d_cnt {
+        let sr = sub_rows[i]
+        let c: u64 = 0u64
+        while c < d_cnt { mat_set(mut sub, i, c, mat_get(enc.matrix, sr, c)); c = c + 1u64 }
+        i = i + 1u64
+    }
+    let inv = mat_invert(sub)?
+
+    // Reconstruct each missing data shard using register-accumulated AVX-512 kernel
+    let mask0f = std.simd.u8x64.splat(15u8)
+    let sh4 = std.simd.u8x64.splat(4u8)
+    let zero = std.simd.u8x64.splat(0u8)
+    let target: u64 = 0u64
+    while target < d_cnt {
+        let dst_off = target * shard_len
+        if present[target] {
+            let src_off = target * shard_len
+            let k: u64 = 0u64
+            while k + 64u64 <= shard_len {
+                std.simd.u8x64.store(std.simd.u8x64.load(all_shards, src_off + k), mut out_data, dst_off + k)
+                k = k + 64u64
+            }
+            while k < shard_len { out_data[dst_off + k] = all_shards[src_off + k]; k = k + 1u64 }
+        } else {
+            let row_tabs = Vec.with_capacity<MulTab64>(d_cnt)
+            let k: u64 = 0u64
+            while k < d_cnt { row_tabs.push(make_mul_tab64(mat_get(inv, target, k))); k = k + 1u64 }
+            let pos: u64 = 0u64
+            while pos + 64u64 <= shard_len {
+                let acc = zero
+                k = 0u64
+                while k < d_cnt {
+                    let tb = row_tabs[k]
+                    if tb.coeff != 0u8 {
+                        let v = std.simd.u8x64.load(all_shards, sub_rows[k] * shard_len + pos)
+                        let lo = v & mask0f
+                        let hi = (v >> sh4) & mask0f
+                        acc = gf_acc(acc, lo, hi, v, tb)
+                    }
+                    k = k + 1u64
+                }
+                std.simd.u8x64.store(acc, mut out_data, dst_off + pos)
+                pos = pos + 64u64
+            }
+            while pos < shard_len {
+                let acc: u8 = 0u8
+                k = 0u64
+                while k < d_cnt {
+                    acc = acc ^ gf_mul(row_tabs[k].coeff, all_shards[sub_rows[k] * shard_len + pos])
+                    k = k + 1u64
+                }
+                out_data[dst_off + pos] = acc
+                pos = pos + 1u64
+            }
+        }
+        target = target + 1u64
+    }
+}

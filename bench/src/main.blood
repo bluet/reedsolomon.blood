@@ -1,0 +1,43 @@
+namespace bluet.reedsolomon_bench
+
+priv fn run_bench(name: str, d: u64, p: u64, total_bytes: u64) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, bluet.reedsolomon.InvalidConfig } {
+    let enc = bluet.reedsolomon.encoder_new(d, p, bluet.reedsolomon.MatrixKind.Vandermonde)?
+    let shard_len = total_bytes / d
+    let data = Vec.filled<u8>(d * shard_len, 0u8)
+    let i: u64 = 0u64
+    while i < data.len() {
+        data[i] = ((i * 31u64 + 7u64) & 255u64).to_u8()
+        i = i + 64u64
+    }
+    let parity1 = Vec.filled<u8>(p * shard_len, 0u8)
+    bluet.reedsolomon.encode(enc, data, mut parity1, shard_len)
+    let t0 = std.sys.Clock.now()
+    let r: u64 = 0u64
+    while r < 3u64 { bluet.reedsolomon.encode(enc, data, mut parity1, shard_len); r = r + 1u64 }
+    let dt1 = (std.sys.Clock.now() - t0).to_f64() / 1000000000.0 / 3.0
+    let g1 = (d * shard_len).to_f64() / dt1 / 1073741824.0
+
+    let stripe_len: u64 = 524288u64
+    let num_stripes = (shard_len + stripe_len - 1u64) / stripe_len
+    let parity_par = Vec.filled<u8>(num_stripes * p * stripe_len, 0u8)
+    bluet.reedsolomon.encode_striped_parallel(enc, data, mut parity_par, shard_len, stripe_len)
+    let t1 = std.sys.Clock.now()
+    r = 0u64
+    while r < 5u64 { bluet.reedsolomon.encode_striped_parallel(enc, data, mut parity_par, shard_len, stripe_len); r = r + 1u64 }
+    let dt_par = (std.sys.Clock.now() - t1).to_f64() / 1000000000.0 / 5.0
+    let g_par = (d * shard_len).to_f64() / dt_par / 1073741824.0
+
+    assert parity1[0] == parity_par[0]
+    let msg = "${name} (${d}:${d + p}, ${total_bytes / 1048576u64}MiB) | 1-core=${g1} GB/s | ${std.tasks.Tasks.width()}-core=${g_par} GB/s | p0=${parity1[0]}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(msg))?
+}
+
+pub fn main() fails { std.sys.IoError, bluet.reedsolomon.InvalidConfig } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sz: u64 = 268435456u64
+        run_bench("Vandermonde", 2u64, 1u64, sz)?
+        run_bench("Vandermonde", 4u64, 2u64, sz)?
+        run_bench("Vandermonde", 8u64, 4u64, sz)?
+        run_bench("Vandermonde", 16u64, 8u64, sz)?
+    }
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "bluet.reedsolomon_bench",
+    version: "0.1.0",
+    entry: "bluet.reedsolomon_bench.main",
+    deps: [
+        Dep { name: "bluet.reedsolomon", source: .Path { path: ".." } },
+    ],
+}

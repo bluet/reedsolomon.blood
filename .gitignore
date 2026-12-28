@@ -1,0 +1,5 @@
+.blood/
+*.bin
+*.out
+target/
+/bench/reedsolomon_bench

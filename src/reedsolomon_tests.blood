@@ -1,0 +1,71 @@
+namespace bluet.reedsolomon
+
+test "GF(2^8) multiplication and inverse identities" {
+    let a: u64 = 1u64
+    while a < 256u64 {
+        let inv = gf_inv(a.to_u8())
+        assert gf_mul(a.to_u8(), inv) == 1u8
+        a = a + 1u64
+    }
+    assert gf_mul(0u8, 123u8) == 0u8
+}
+
+test "bit-identical parity output with Go klauspost/reedsolomon v1.15.0 (Vandermonde & Cauchy)" {
+    let shard_len: u64 = 1031u64
+    let data = Vec.with_capacity<u8>(4u64 * shard_len)
+    let i: u64 = 0u64
+    while i < 4u64 * shard_len {
+        data.push(((i * 73u64 + 19u64) & 255u64).to_u8())
+        i = i + 1u64
+    }
+
+    // Vandermonde 4:6 verified against Go klauspost/reedsolomon v1.15.0:
+    // p0[0..3]=1720b9aa, p1[0..3]=163fb8b1
+    let enc_v = encoder_new(4u64, 2u64, MatrixKind.Vandermonde)?
+    let pv = Vec.filled<u8>(2u64 * shard_len, 0u8)
+    encode(enc_v, data, mut pv, shard_len)
+    assert pv[0] == 0x17u8 && pv[1] == 0x20u8 && pv[2] == 0xb9u8 && pv[3] == 0xaau8
+    assert pv[shard_len] == 0x16u8 && pv[shard_len + 1u64] == 0x3fu8 && pv[shard_len + 2u64] == 0xb8u8 && pv[shard_len + 3u64] == 0xb1u8
+
+    // Cauchy 4:6 verified against Go klauspost/reedsolomon v1.15.0 (WithCauchyMatrix):
+    // p0[0..3]=da74bee4, p1[0..3]=fab39ea3
+    let enc_c = encoder_new(4u64, 2u64, MatrixKind.Cauchy)?
+    let pc = Vec.filled<u8>(2u64 * shard_len, 0u8)
+    encode(enc_c, data, mut pc, shard_len)
+    assert pc[0] == 0xdau8 && pc[1] == 0x74u8 && pc[2] == 0xbeu8 && pc[3] == 0xe4u8
+    assert pc[shard_len] == 0xfau8 && pc[shard_len + 1u64] == 0xb3u8 && pc[shard_len + 2u64] == 0x9eu8 && pc[shard_len + 3u64] == 0xa3u8
+}
+
+test "Vandermonde and Cauchy 2:3, 4:6, 8:12, 16:24 encode & worst-case drop-P reconstruct" {
+    let shard_len: u64 = 1031u64
+    for cfg in [[2u64, 1u64], [4u64, 2u64], [8u64, 4u64], [16u64, 8u64]] {
+        let d = cfg[0]
+        let p = cfg[1]
+        let data = Vec.with_capacity<u8>(d * shard_len)
+        let i: u64 = 0u64
+        while i < d * shard_len {
+            data.push(((i * 73u64 + 19u64) & 255u64).to_u8())
+            i = i + 1u64
+        }
+        for kind in [MatrixKind.Vandermonde, MatrixKind.Cauchy] {
+            let enc = encoder_new(d, p, kind)?
+            let parity = Vec.filled<u8>(p * shard_len, 0u8)
+            encode(enc, data, mut parity, shard_len)
+
+            let all = Vec.with_capacity<u8>((d + p) * shard_len)
+            let k: u64 = 0u64
+            while k < d * shard_len { all.push(data[k]); k = k + 1u64 }
+            k = 0u64
+            while k < p * shard_len { all.push(parity[k]); k = k + 1u64 }
+
+            let present = Vec.filled<bool>(d + p, true)
+            let drop: u64 = 0u64
+            while drop < p { present[drop] = false; drop = drop + 1u64 }
+
+            let recovered = Vec.filled<u8>(d * shard_len, 0u8)
+            reconstruct_data(enc, all, present, shard_len, mut recovered)?
+            k = 0u64
+            while k < d * shard_len { assert recovered[k] == data[k]; k = k + 1u64 }
+        }
+    }
+}
