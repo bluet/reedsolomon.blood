@@ -349,29 +349,57 @@ priv fn tile_2p_add(
     mut out_buf: [u8], o0: u64, o1: u64,
 ) {
     let len = src.len()
-    if len == 0u64 || o0 > out_buf.len() || len > out_buf.len() - o0 || o1 > out_buf.len() || len > out_buf.len() - o1 { return }
+    let bl = out_buf.len()
+    if len == 0u64 || o0 > bl || len > bl - o0 || o1 > bl || len > bl - o1 { return }
     let mask0f = std.simd.u8x64.splat(15u8)
     let sh4 = std.simd.u8x64.splat(4u8)
     let pos: u64 = 0u64
     if c0 == 1u8 {
         if !xor_m {
+            while pos + 128u64 <= len {
+                let v0 = std.simd.u8x64.load(src, pos)
+                let v1 = std.simd.u8x64.load(src, pos + 64u64)
+                std.simd.u8x64.store(v0, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(v1, mut out_buf, o0 + pos + 64u64)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v0 >> sh4) & mask0f), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, v1 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v1 >> sh4) & mask0f), mut out_buf, o1 + pos + 64u64)
+                pos = pos + 128u64
+            }
             while pos + 64u64 <= len {
                 let v = std.simd.u8x64.load(src, pos)
-                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
                 std.simd.u8x64.store(v, mut out_buf, o0 + pos)
-                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, v & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v >> sh4) & mask0f), mut out_buf, o1 + pos)
                 pos = pos + 64u64
             }
         } else {
+            while pos + 128u64 <= len {
+                let v0 = std.simd.u8x64.load(src, pos)
+                let v1 = std.simd.u8x64.load(src, pos + 64u64)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ v0, mut out_buf, o0 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos + 64u64) ^ v1, mut out_buf, o0 + pos + 64u64)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, v0 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v0 >> sh4) & mask0f), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos + 64u64) ^ std.simd.u8x64.swizzle(t1l, v1 & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v1 >> sh4) & mask0f), mut out_buf, o1 + pos + 64u64)
+                pos = pos + 128u64
+            }
             while pos + 64u64 <= len {
                 let v = std.simd.u8x64.load(src, pos)
-                let lo = v & mask0f; let hi = (v >> sh4) & mask0f
                 std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ v, mut out_buf, o0 + pos)
-                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo) ^ std.simd.u8x64.swizzle(t1h, hi), mut out_buf, o1 + pos)
+                std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, v & mask0f) ^ std.simd.u8x64.swizzle(t1h, (v >> sh4) & mask0f), mut out_buf, o1 + pos)
                 pos = pos + 64u64
             }
         }
     } else if !xor_m {
+        while pos + 128u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            let v1 = std.simd.u8x64.load(src, pos + 64u64)
+            let lo0 = v0 & mask0f; let hi0 = (v0 >> sh4) & mask0f
+            let lo1 = v1 & mask0f; let hi1 = (v1 >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, lo0) ^ std.simd.u8x64.swizzle(t0h, hi0), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t0l, lo1) ^ std.simd.u8x64.swizzle(t0h, hi1), mut out_buf, o0 + pos + 64u64)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo0) ^ std.simd.u8x64.swizzle(t1h, hi0), mut out_buf, o1 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.swizzle(t1l, lo1) ^ std.simd.u8x64.swizzle(t1h, hi1), mut out_buf, o1 + pos + 64u64)
+            pos = pos + 128u64
+        }
         while pos + 64u64 <= len {
             let v = std.simd.u8x64.load(src, pos)
             let lo = v & mask0f; let hi = (v >> sh4) & mask0f
@@ -380,6 +408,17 @@ priv fn tile_2p_add(
             pos = pos + 64u64
         }
     } else {
+        while pos + 128u64 <= len {
+            let v0 = std.simd.u8x64.load(src, pos)
+            let v1 = std.simd.u8x64.load(src, pos + 64u64)
+            let lo0 = v0 & mask0f; let hi0 = (v0 >> sh4) & mask0f
+            let lo1 = v1 & mask0f; let hi1 = (v1 >> sh4) & mask0f
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos) ^ std.simd.u8x64.swizzle(t0l, lo0) ^ std.simd.u8x64.swizzle(t0h, hi0), mut out_buf, o0 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o0 + pos + 64u64) ^ std.simd.u8x64.swizzle(t0l, lo1) ^ std.simd.u8x64.swizzle(t0h, hi1), mut out_buf, o0 + pos + 64u64)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos) ^ std.simd.u8x64.swizzle(t1l, lo0) ^ std.simd.u8x64.swizzle(t1h, hi0), mut out_buf, o1 + pos)
+            std.simd.u8x64.store(std.simd.u8x64.load(out_buf, o1 + pos + 64u64) ^ std.simd.u8x64.swizzle(t1l, lo1) ^ std.simd.u8x64.swizzle(t1h, hi1), mut out_buf, o1 + pos + 64u64)
+            pos = pos + 128u64
+        }
         while pos + 64u64 <= len {
             let v = std.simd.u8x64.load(src, pos)
             let lo = v & mask0f; let hi = (v >> sh4) & mask0f
@@ -637,4 +676,117 @@ pub fn reconstruct_data(
         }
         target = target + 1u64
     }
+}
+
+// Multi-core parallel reconstruction of missing data shards (uses PoolTasks + 16 KiB L1/L2 tiling).
+// Layout of out_missing_striped: num_stripes * num_missing * stripe_len (same striped layout as encode_striped_parallel).
+pub fn reconstruct_missing_parallel(
+    enc: Encoder,
+    all_shards: [u8],
+    present: [bool],
+    shard_len: u64,
+    stripe_len: u64,
+    mut out_missing_striped: [u8],
+) -> Vec<u64> needs { std.tasks.Tasks } fails { InvalidConfig } {
+    let d_cnt = enc.data_shards
+    let total = enc.total_shards
+    let sub_rows = Vec.with_capacity<u64>(d_cnt)
+    let r: u64 = 0u64
+    while r < total && sub_rows.len() < d_cnt {
+        if present[r] { sub_rows.push(r) }
+        r = r + 1u64
+    }
+    if sub_rows.len() < d_cnt { fail InvalidConfig { code: 4u64 } }
+
+    let missing_ids = Vec.with_capacity<u64>(d_cnt)
+    let t: u64 = 0u64
+    while t < d_cnt {
+        if !present[t] { missing_ids.push(t) }
+        t = t + 1u64
+    }
+    let m_cnt = missing_ids.len()
+    if m_cnt == 0u64 { return missing_ids }
+
+    let sub = mat_new(d_cnt, d_cnt)
+    let i: u64 = 0u64
+    while i < d_cnt {
+        let sr = sub_rows[i]
+        let c: u64 = 0u64
+        while c < d_cnt { mat_set(mut sub, i, c, mat_get(enc.matrix, sr, c)); c = c + 1u64 }
+        i = i + 1u64
+    }
+    let inv = mat_invert(sub)?
+
+    // Precompute MulTab64 rows ONLY for missing data shards: [mi * d_cnt + k]
+    let m_tabs = Vec.with_capacity<MulTab64>(m_cnt * d_cnt)
+    let mi: u64 = 0u64
+    while mi < m_cnt {
+        let target = missing_ids[mi]
+        let k: u64 = 0u64
+        while k < d_cnt {
+            m_tabs.push(make_mul_tab64(mat_get(inv, target, k)))
+            k = k + 1u64
+        }
+        mi = mi + 1u64
+    }
+
+    let tabs_v = m_tabs.view_of()
+    let rows_v = sub_rows.view_of()
+    let m_chunk = m_cnt * stripe_len
+    std.tasks.par_for_chunks_mut(mut out_missing_striped, m_chunk) { idx, mut out_stripe =>
+        let off = idx * stripe_len
+        if off >= shard_len { return }
+        let rem = shard_len - off
+        let len = if rem > stripe_len { stripe_len } else { rem }
+        let tile: u64 = 16384u64
+        let sub_off: u64 = 0u64
+        while sub_off < len {
+            let srem = len - sub_off
+            let slen = if srem > tile { tile } else { srem }
+            let m: u64 = 0u64
+            while m + 4u64 <= m_cnt {
+                let o0 = m * stripe_len + sub_off
+                let o1 = (m + 1u64) * stripe_len + sub_off
+                let o2 = (m + 2u64) * stripe_len + sub_off
+                let o3 = (m + 3u64) * stripe_len + sub_off
+                let t0 = m * d_cnt; let t1 = (m + 1u64) * d_cnt; let t2 = (m + 2u64) * d_cnt; let t3 = (m + 3u64) * d_cnt
+                let k: u64 = 0u64
+                while k < d_cnt {
+                    let src = all_shards[(rows_v[k] * shard_len + off + sub_off)..(rows_v[k] * shard_len + off + sub_off + slen)]
+                    let a0 = tabs_v[t0 + k]; let a1 = tabs_v[t1 + k]; let a2 = tabs_v[t2 + k]; let a3 = tabs_v[t3 + k]
+                    tile_4p_add(a0.coeff, a0.lo, a0.hi, a1.coeff, a1.lo, a1.hi, a2.coeff, a2.lo, a2.hi, a3.coeff, a3.lo, a3.hi,
+                        k > 0u64, src, mut out_stripe, o0, o1, o2, o3)
+                    k = k + 1u64
+                }
+                m = m + 4u64
+            }
+            while m + 2u64 <= m_cnt {
+                let o0 = m * stripe_len + sub_off
+                let o1 = (m + 1u64) * stripe_len + sub_off
+                let t0 = m * d_cnt; let t1 = (m + 1u64) * d_cnt
+                let k: u64 = 0u64
+                while k < d_cnt {
+                    let src = all_shards[(rows_v[k] * shard_len + off + sub_off)..(rows_v[k] * shard_len + off + sub_off + slen)]
+                    let a0 = tabs_v[t0 + k]; let a1 = tabs_v[t1 + k]
+                    tile_2p_add(a0.coeff, a0.lo, a0.hi, a1.coeff, a1.lo, a1.hi, k > 0u64, src, mut out_stripe, o0, o1)
+                    k = k + 1u64
+                }
+                m = m + 2u64
+            }
+            while m < m_cnt {
+                let o0 = m * stripe_len + sub_off
+                let t0 = m * d_cnt
+                let k: u64 = 0u64
+                while k < d_cnt {
+                    let src = all_shards[(rows_v[k] * shard_len + off + sub_off)..(rows_v[k] * shard_len + off + sub_off + slen)]
+                    let a0 = tabs_v[t0 + k]
+                    tile_1p_add(a0.coeff, a0.lo, a0.hi, k > 0u64, src, mut out_stripe[o0..(o0 + slen)])
+                    k = k + 1u64
+                }
+                m = m + 1u64
+            }
+            sub_off = sub_off + slen
+        }
+    }
+    missing_ids
 }

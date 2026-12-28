@@ -28,7 +28,28 @@ priv fn run_bench(name: str, d: u64, p: u64, total_bytes: u64) needs { std.tasks
     let g_par = (d * shard_len).to_f64() / dt_par / 1073741824.0
 
     assert parity1[0] == parity_par[0]
-    let msg = "${name} (${d}:${d + p}, ${total_bytes / 1048576u64}MiB) | 1-core=${g1} GB/s | ${std.tasks.Tasks.width()}-core=${g_par} GB/s | p0=${parity1[0]}\n"
+
+    // Also benchmark 16-core parallel reconstruct1 (drop shard 0)
+    let all = Vec.with_capacity<u8>((d + p) * shard_len)
+    i = 0u64
+    while i < d * shard_len { all.push(data[i]); i = i + 1u64 }
+    i = 0u64
+    while i < p * shard_len { all.push(parity1[i]); i = i + 1u64 }
+    let present = Vec.filled<bool>(d + p, true)
+    present[0] = false
+    let rec_buf = Vec.filled<u8>(num_stripes * stripe_len, 0u8)
+    let _ = bluet.reedsolomon.reconstruct_missing_parallel(enc, all, present, shard_len, stripe_len, mut rec_buf)?
+    let t2 = std.sys.Clock.now()
+    r = 0u64
+    while r < 5u64 {
+        let _ = bluet.reedsolomon.reconstruct_missing_parallel(enc, all, present, shard_len, stripe_len, mut rec_buf)?
+        r = r + 1u64
+    }
+    let dt_rec = (std.sys.Clock.now() - t2).to_f64() / 1000000000.0 / 5.0
+    let g_rec = (d * shard_len).to_f64() / dt_rec / 1073741824.0
+    assert rec_buf[0] == data[0]
+
+    let msg = "${name} (${d}:${d + p}, ${total_bytes / 1048576u64}MiB) | enc-1c=${g1} | enc-16c=${g_par} | rec1-16c=${g_rec} GB/s\n"
     std.sys.Stdio.write_out(std.bytes.of_str(msg))?
 }
 

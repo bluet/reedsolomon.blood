@@ -20,21 +20,25 @@ Bit-identical to `klauspost/reedsolomon` & Intel ISA-L (`GF(2^8)` primitive poly
 ## Installation
 
 ```sh
-blood pkg add github:bluet/reedsolomon.blood@v0.1.1 --name bluet.reedsolomon --caps Scheduler
+blood pkg add github:bluet/reedsolomon.blood@v0.2.0 --name bluet.reedsolomon --caps Scheduler
 ```
 
 ## Benchmarks (Same Machine, Same 256 MiB Payload)
 
 **Environment**: Intel Xeon W-2245 @ 3.90 GHz (8C/16T, AVX-512), Linux x86-64.  
-**Blood**: `0.0.26-dev (#78b55f41)`, `BLOOD_CPU=native --release --opt 3 --lto thin`.  
+**Blood**: `v0.0.25` (stable) & `v0.0.26-dev (#78b55f41)`, `BLOOD_CPU=native --release --opt 3 --lto thin`.  
 **Go**: `go1.27.5`, `github.com/klauspost/reedsolomon v1.15.0` (hand-written AVX-512 assembly).
 
-| Config (256 MiB, 16 threads) | Go `klauspost/reedsolomon v1.15.0` | **Blood `bluet.reedsolomon` (0 `unsafe`)** | Delta |
-|---|---:|---:|---:|
-| **2:3** (Vandermonde) | 25.79 GB/s | **25.65 GB/s** | ~0% (99.5%) |
-| **4:6** (Vandermonde) | 26.17 GB/s | **24.49 GB/s** | -6% |
-| **8:12** (Vandermonde) | 19.33 GB/s | **22.26 GB/s** | **+15.2% faster!** |
-| **16:24** (Vandermonde) | 14.21 GB/s | **18.32 GB/s** | **+28.9% faster!** |
+| Benchmark (256 MiB, 16 threads) | Go `klauspost/reedsolomon v1.15.0` | **Blood `bluet.reedsolomon v0.2.0` (0 `unsafe`)** | Delta |
+|---|---:|---:|---|
+| **Encode 2:3** (Vandermonde) | 25.79 GB/s | **31.49 – 32.49 GB/s** | **+26.0% faster** |
+| **Encode 4:6** (Vandermonde) | 26.17 GB/s | **28.93 – 30.59 GB/s** | **+16.9% faster** |
+| **Encode 8:12** (Vandermonde) | 19.33 GB/s | **25.50 – 27.32 GB/s** | **+41.3% faster** |
+| **Encode 16:24** (Vandermonde) | 14.21 GB/s | **18.98 – 21.31 GB/s** | **+50.0% faster** |
+| **Reconstruct1 2:3** (1 missing shard) | 14.73 GB/s | **22.95 GB/s** | **+55.8% faster** |
+| **Reconstruct1 4:6** (1 missing shard) | 20.16 GB/s | **27.18 GB/s** | **+34.8% faster** |
+| **Reconstruct1 8:12** (1 missing shard) | 28.22 GB/s | **29.80 GB/s** | **+5.6% faster** |
+| **Reconstruct1 16:24** (1 missing shard) | 34.05 GB/s | 26.55 GB/s | -22% |
 
 ## License
 
