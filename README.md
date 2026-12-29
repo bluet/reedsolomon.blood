@@ -1,5 +1,7 @@
 # reedsolomon.blood (`bluet.reedsolomon`)
 
+[![BloodPkg](https://bloodpkg.org/badge/bluet/reedsolomon.blood.svg)](https://bloodpkg.org/pkg/bluet/reedsolomon.blood/)
+
 High-performance, **zero-`unsafe`**, **zero-capability (`caps: []`)**, **zero-FFI** GF(2⁸) Reed-Solomon erasure coding library for [Blood](https://blood-lang.org/) — **outperforming Go's hand-written AVX-512 `klauspost/reedsolomon v1.15.0` by +15% on 8:12 and +29% on 16:24** in 100% safe Blood.
 
 Bit-identical to `klauspost/reedsolomon` & Intel ISA-L (`GF(2^8)` primitive polynomial `0x11d`). Built for [BunkerVault](https://bunkervault.io/) / VORC.
